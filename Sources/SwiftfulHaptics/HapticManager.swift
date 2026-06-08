@@ -1,19 +1,23 @@
 import Foundation
 import CoreHaptics
+#if canImport(UIKit)
 import UIKit
+#endif
 
 public final actor HapticManager {
     private let logger: HapticLogger?
-    
+
+    #if canImport(UIKit)
     @MainActor private var notificationGenerator: UINotificationFeedbackGenerator? = nil
-    
+
     @MainActor private var softGenerator: UIImpactFeedbackGenerator? = nil
     @MainActor private var lightGenerator: UIImpactFeedbackGenerator? = nil
     @MainActor private var mediumGenerator: UIImpactFeedbackGenerator? = nil
     @MainActor private var heavyGenerator: UIImpactFeedbackGenerator? = nil
     @MainActor private var rigidGenerator: UIImpactFeedbackGenerator? = nil
     @MainActor private var selectionGenerator: UISelectionFeedbackGenerator? = nil
-    
+    #endif
+
     private var customEngine: CHHapticEngine? = nil
     private var customEngineIsRunning: Bool = false
 
@@ -97,6 +101,17 @@ public final actor HapticManager {
     
     // Create engine if needed, then prepare engine if needed.
     private func setUpAndPrepareForHaptic(option: HapticOption) async {
+        #if !canImport(UIKit)
+        // macOS: only the custom CoreHaptics engine is available; UIKit feedback generators are a no-op.
+        switch option {
+        case .light, .medium, .heavy, .soft, .rigid, .success, .error, .warning, .selection:
+            break
+        default:
+            if customEngine == nil {
+                await setUpAndPrepareCustomHapticEngine()
+            }
+        }
+        #else
         switch option {
         case .light:
             await MainActor.run {
@@ -153,9 +168,28 @@ public final actor HapticManager {
                 await setUpAndPrepareCustomHapticEngine()
             }
         }
+        #endif
     }
-    
+
     private func trigger(option: HapticOption) async {
+        #if !canImport(UIKit)
+        // macOS: only the custom CoreHaptics engine is available; UIKit feedback generators are a no-op.
+        switch option {
+        case .light, .medium, .heavy, .soft, .rigid, .success, .error, .warning, .selection:
+            break
+        default:
+            if !customEngineIsRunning {
+                await setUpAndPrepareCustomHapticEngine()
+            }
+            do {
+                let pattern = try option.getCustomPattern()
+                let player = try customEngine?.makePlayer(with: pattern)
+                try player?.start(atTime: 0)
+            } catch {
+                trackEvent(event: .customPatternNotFound)
+            }
+        }
+        #else
         switch option {
         case .light:
             await MainActor.run {
@@ -236,9 +270,25 @@ public final actor HapticManager {
                 trackEvent(event: .customPatternNotFound)
             }
         }
+        #endif
     }
-    
+
     private func removeEngineFromMemory(option: HapticOption) async {
+        #if !canImport(UIKit)
+        // macOS: only the custom CoreHaptics engine is available.
+        switch option {
+        case .light, .medium, .heavy, .soft, .rigid, .success, .error, .warning, .selection:
+            break
+        default:
+            do {
+                try await customEngine?.stop()
+                customEngine = nil
+                customEngineIsRunning = false
+            } catch {
+                trackEvent(event: .customEngineFail(error: error))
+            }
+        }
+        #else
         switch option {
         case .light:
             await MainActor.run {
@@ -278,11 +328,13 @@ public final actor HapticManager {
                 trackEvent(event: .customEngineFail(error: error))
             }
         }
+        #endif
     }
-    
+
     private func removeAllEnginesFromMemory() async {
         // Since HapticOption is no longer CaseIterable with the new structure,
         // we'll tear down all generators and the custom engine
+        #if canImport(UIKit)
         await MainActor.run {
             notificationGenerator = nil
             softGenerator = nil
@@ -292,7 +344,8 @@ public final actor HapticManager {
             rigidGenerator = nil
             selectionGenerator = nil
         }
-        
+        #endif
+
         do {
             try await customEngine?.stop()
             customEngine = nil
